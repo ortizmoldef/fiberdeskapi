@@ -1,5 +1,6 @@
 package com.fiberdesk.api.controller;
 
+import com.fiberdesk.api.dto.ChangePasswordRequest;
 import com.fiberdesk.api.dto.CurrentUserResponse;
 import com.fiberdesk.api.dto.LoginRequest;
 import com.fiberdesk.api.dto.LoginResponse;
@@ -75,5 +76,13 @@ public class AuthenticationController {
         return ResponseEntity.ok(
                 new CurrentUserResponse(user, permissions)
         );
+    }
+
+    @PostMapping("/change-password")
+    public ResponseEntity<Void> changePassword(
+            @Valid @RequestBody ChangePasswordRequest request
+    ) {
+        authenticationService.changePassword(request);
+        return ResponseEntity.noContent().build();
     }
 }

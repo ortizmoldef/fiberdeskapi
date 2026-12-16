@@ -142,6 +142,16 @@ public class RefreshTokenService {
                 });
     }
 
+    @Transactional
+    public void revokeAllByUserId(Long userId) {
+
+        LocalDateTime now = LocalDateTime.now();
+
+        refreshTokenRepository
+                .findByUserIdAndRevokedAtIsNull(userId)
+                .forEach(token -> token.setRevokedAt(now));
+    }
+
     private String generateSecureToken() {
 
         byte[] bytes = new byte[64];
