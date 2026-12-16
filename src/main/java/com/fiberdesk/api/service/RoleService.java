@@ -65,45 +65,4 @@ public class RoleService {
                 .filter(permission -> permission != null)
                 .toList();
     }
-
-    // Asignar un permiso a un rol
-    @Transactional
-    public void assignPermission(Long roleId, Long permissionId) {
-        getById(roleId);
-
-        Permission permission = permissionRepository.findById(permissionId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("El permiso indicado no existe."));
-
-        if (permissionRoleRepository.existsByRoleIdAndPermissionId(
-                roleId, permission.getId())) {
-            throw new IllegalArgumentException(
-                    "El rol ya tiene asignado este permiso.");
-        }
-
-        PermissionRole assignment = new PermissionRole();
-        assignment.setRoleId(roleId);
-        assignment.setPermissionId(permissionId);
-
-        permissionRoleRepository.save(assignment);
-    }
-
-    // Retirar un permiso de un rol
-    @Transactional
-    public void removePermission(Long roleId, Long permissionId) {
-        getById(roleId);
-
-        if (!permissionRepository.existsById(permissionId)) {
-            throw new IllegalArgumentException("El permiso indicado no existe.");
-        }
-
-        if (!permissionRoleRepository.existsByRoleIdAndPermissionId(
-                roleId, permissionId)) {
-            throw new IllegalArgumentException(
-                    "El rol no tiene asignado este permiso.");
-        }
-
-        permissionRoleRepository.deleteByRoleIdAndPermissionId(
-                roleId, permissionId);
-    }
 }

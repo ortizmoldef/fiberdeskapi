@@ -75,38 +75,4 @@ public class RoleController {
 
         return response;
     }
-
-    // Asignar un permiso a un rol
-    @PostMapping("/{id:[0-9]+}/permissions/{permissionId:[0-9]+}")
-    @PreAuthorize("hasAuthority('settings.manage')")
-    public Map<String, Object> assignPermission(
-            @PathVariable Long id,
-            @PathVariable Long permissionId) {
-
-        roleService.assignPermission(id, permissionId);
-
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("success", true);
-        response.put("message", "Permiso asignado al rol correctamente.");
-        response.put("data", null);
-
-        return response;
-    }
-
-    // Retirar un permiso de un rol
-    @DeleteMapping("/{id:[0-9]+}/permissions/{permissionId:[0-9]+}")
-    @PreAuthorize("hasAuthority('settings.manage')")
-    public Map<String, Object> removePermission(
-            @PathVariable Long id,
-            @PathVariable Long permissionId) {
-
-        roleService.removePermission(id, permissionId);
-
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("success", true);
-        response.put("message", "Permiso retirado del rol correctamente.");
-        response.put("data", null);
-
-        return response;
-    }
 }

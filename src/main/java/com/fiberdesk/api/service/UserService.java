@@ -162,10 +162,7 @@ public class UserService {
             );
         }
 
-        Role role = roleRepository.findById(request.roleId())
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("El rol seleccionado no existe.")
-                );
+        Role role = getAllowedRole(request.roleId());
 
         LocalDateTime now = LocalDateTime.now();
 
@@ -253,10 +250,7 @@ public class UserService {
                     );
                 });
 
-        Role role = roleRepository.findById(request.roleId())
-                .orElseThrow(() ->
-                        new ResourceNotFoundException("El rol seleccionado no existe.")
-                );
+        Role role = getAllowedRole(request.roleId());
 
         LocalDateTime now = LocalDateTime.now();
 
@@ -398,5 +392,27 @@ public class UserService {
         }
 
         return values;
+    }
+
+    private Role getAllowedRole(Long roleId) {
+
+        Role role = roleRepository.findById(roleId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "El rol seleccionado no existe."
+                        )
+                );
+
+        if (!java.util.Set.of(
+                "admin",
+                "supervisor",
+                "technician"
+        ).contains(role.getSlug())) {
+            throw new IllegalArgumentException(
+                    "El rol seleccionado no está permitido."
+            );
+        }
+
+        return role;
     }
 }

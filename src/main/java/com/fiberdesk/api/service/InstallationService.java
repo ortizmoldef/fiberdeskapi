@@ -3,11 +3,16 @@ package com.fiberdesk.api.service;
 import com.fiberdesk.api.dto.CreateInstallationRequest;
 import com.fiberdesk.api.dto.UpdateInstallationRequest;
 import com.fiberdesk.api.dto.InstallationStatisticsResource;
+import com.fiberdesk.api.entity.CompanyUser;
 import com.fiberdesk.api.entity.Installation;
+import com.fiberdesk.api.entity.Role;
 import com.fiberdesk.api.exception.ResourceNotFoundException;
 import com.fiberdesk.api.repository.InstallationRepository;
 import com.fiberdesk.api.repository.ClientRepository;
 import com.fiberdesk.api.repository.TechnicianRepository;
+import com.fiberdesk.api.repository.CompanyUserRepository;
+import com.fiberdesk.api.repository.RoleRepository;
+import com.fiberdesk.api.security.SecurityUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.Page;
@@ -27,21 +32,87 @@ public class InstallationService {
     private final InstallationRepository installationRepository;
     private final ClientRepository clientRepository;
     private final TechnicianRepository technicianRepository;
+    private final CompanyUserRepository companyUserRepository;
+    private final RoleRepository roleRepository;
+    private final SecurityUtils securityUtils;
     private final AuditService auditService;
 
     public InstallationService(
             InstallationRepository installationRepository,
             ClientRepository clientRepository,
             TechnicianRepository technicianRepository,
+            CompanyUserRepository companyUserRepository,
+            RoleRepository roleRepository,
+            SecurityUtils securityUtils,
             AuditService auditService
     ) {
         this.installationRepository = installationRepository;
         this.clientRepository = clientRepository;
         this.technicianRepository = technicianRepository;
+        this.companyUserRepository = companyUserRepository;
+        this.roleRepository = roleRepository;
+        this.securityUtils = securityUtils;
         this.auditService = auditService;
     }
 
-    // Validar y construir los parámetros de paginación
+    // Obtener el rol del usuario autenticado dentro de la empresa.
+    private String getCurrentRoleSlug(Long companyId) {
+        Long userId = securityUtils.getCurrentUserId();
+
+        CompanyUser companyUser = companyUserRepository
+                .findByUserIdAndCompanyIdAndIsActiveTrue(userId, companyId)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Usuario no encontrado en esta empresa."
+                        )
+                );
+
+        Role role = roleRepository.findById(companyUser.getRoleId())
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("Rol no encontrado.")
+                );
+
+        String slug = role.getSlug();
+
+        if (!"admin".equals(slug)
+                && !"supervisor".equals(slug)
+                && !"technician".equals(slug)) {
+            throw new IllegalStateException(
+                    "El rol del usuario no tiene acceso a las instalaciones."
+            );
+        }
+
+        return slug;
+    }
+
+    // Comprobar si el usuario autenticado es técnico.
+    private boolean isCurrentUserTechnician(Long companyId) {
+        return "technician".equals(getCurrentRoleSlug(companyId));
+    }
+
+    // Obtener el ID del técnico autenticado.
+    private Long getCurrentTechnicianId(Long companyId) {
+        Long userId = securityUtils.getCurrentUserId();
+
+        if (!technicianRepository.existsActiveTechnician(userId, companyId)) {
+            throw new ResourceNotFoundException(
+                    "No existe un técnico activo asociado al usuario."
+            );
+        }
+
+        return userId;
+    }
+
+    // Obtener el técnico que se debe utilizar en las consultas.
+    private Long getTechnicianFilter(Long companyId, Long requestedTechnicianId) {
+        if (isCurrentUserTechnician(companyId)) {
+            return getCurrentTechnicianId(companyId);
+        }
+
+        return requestedTechnicianId;
+    }
+
+    // Validar y construir los parámetros de paginación.
     private Pageable createPageable(
             int page,
             int size,
@@ -86,7 +157,7 @@ public class InstallationService {
         return PageRequest.of(page, size, sort);
     }
 
-    // Comprobar que el cliente existe y pertenece a la empresa
+    // Comprobar que el cliente existe y pertenece a la empresa.
     private void validateClient(Long clientId, Long companyId) {
         clientRepository.findByIdAndCompanyIdAndDeletedAtIsNull(clientId, companyId)
                 .orElseThrow(() ->
@@ -96,7 +167,7 @@ public class InstallationService {
                 );
     }
 
-    // Comprobar que el técnico existe, está activo y pertenece a la empresa
+    // Comprobar que el técnico existe, está activo y pertenece a la empresa.
     private void validateTechnician(Long technicianId, Long companyId) {
         if (technicianId == null) {
             return;
@@ -112,12 +183,21 @@ public class InstallationService {
         }
     }
 
-    // Obtener todas las instalaciones activas de una empresa
+    // Obtener todas las instalaciones activas de una empresa.
     public List<Installation> getAllByCompany(Long companyId) {
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                            companyId, technicianId
+                    );
+        }
+
         return installationRepository.findByCompanyIdAndDeletedAtIsNull(companyId);
     }
 
-    // Obtener las últimas instalaciones de una empresa
+    // Obtener las últimas instalaciones de una empresa.
     public List<Installation> getRecentByCompany(Long companyId, int limit) {
         Pageable pageable = PageRequest.of(
                 0,
@@ -128,12 +208,22 @@ public class InstallationService {
                 )
         );
 
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                            companyId, technicianId, pageable
+                    )
+                    .getContent();
+        }
+
         return installationRepository
                 .findByCompanyIdAndDeletedAtIsNull(companyId, pageable)
                 .getContent();
     }
 
-    // Obtener instalaciones paginadas de una empresa
+    // Obtener instalaciones paginadas de una empresa.
     public Page<Installation> getAllPaginated(
             Long companyId,
             int page,
@@ -143,21 +233,39 @@ public class InstallationService {
     ) {
         Pageable pageable = createPageable(page, size, sortBy, direction);
 
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                            companyId, technicianId, pageable
+                    );
+        }
+
         return installationRepository.findByCompanyIdAndDeletedAtIsNull(
                 companyId, pageable
         );
     }
 
-    // Obtener instalaciones por estado
+    // Obtener instalaciones por estado.
     public List<Installation> getByStatus(
             Long companyId,
             Installation.InstallationStatus status
     ) {
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndStatusAndDeletedAtIsNull(
+                            companyId, technicianId, status
+                    );
+        }
+
         return installationRepository
                 .findByCompanyIdAndStatusAndDeletedAtIsNull(companyId, status);
     }
 
-    // Obtener instalaciones paginadas por estado
+    // Obtener instalaciones paginadas por estado.
     public Page<Installation> getByStatusPaginated(
             Long companyId,
             Installation.InstallationStatus status,
@@ -168,13 +276,36 @@ public class InstallationService {
     ) {
         Pageable pageable = createPageable(page, size, sortBy, direction);
 
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndStatusAndDeletedAtIsNull(
+                            companyId, technicianId, status, pageable
+                    );
+        }
+
         return installationRepository.findByCompanyIdAndStatusAndDeletedAtIsNull(
                 companyId, status, pageable
         );
     }
 
-    // Obtener una instalación por ID
+    // Obtener una instalación por ID.
     public Installation getById(Long id, Long companyId) {
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByIdAndCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                            id, companyId, technicianId
+                    )
+                    .orElseThrow(() ->
+                            new ResourceNotFoundException(
+                                    "Instalación no encontrada."
+                            )
+                    );
+        }
+
         return installationRepository
                 .findByIdAndCompanyIdAndDeletedAtIsNull(id, companyId)
                 .orElseThrow(() ->
@@ -182,13 +313,22 @@ public class InstallationService {
                 );
     }
 
-    // Obtener instalaciones de un cliente
+    // Obtener instalaciones de un cliente.
     public List<Installation> getByClient(Long companyId, Long clientId) {
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndClientIdAndDeletedAtIsNull(
+                            companyId, technicianId, clientId
+                    );
+        }
+
         return installationRepository
                 .findByCompanyIdAndClientIdAndDeletedAtIsNull(companyId, clientId);
     }
 
-    // Obtener instalaciones paginadas por cliente
+    // Obtener instalaciones paginadas por cliente.
     public Page<Installation> getByClientPaginated(
             Long companyId,
             Long clientId,
@@ -199,20 +339,37 @@ public class InstallationService {
     ) {
         Pageable pageable = createPageable(page, size, sortBy, direction);
 
-        return installationRepository.findByCompanyIdAndClientIdAndDeletedAtIsNull(
-                companyId, clientId, pageable
-        );
-    }
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
 
-    // Obtener instalaciones de un técnico
-    public List<Installation> getByTechnician(Long companyId, Long technicianId) {
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndClientIdAndDeletedAtIsNull(
+                            companyId, technicianId, clientId, pageable
+                    );
+        }
+
         return installationRepository
-                .findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
-                        companyId, technicianId
+                .findByCompanyIdAndClientIdAndDeletedAtIsNull(
+                        companyId, clientId, pageable
                 );
     }
 
-    // Obtener instalaciones de un técnico con paginación
+    // Obtener instalaciones de un técnico.
+    public List<Installation> getByTechnician(
+            Long companyId,
+            Long technicianId
+    ) {
+        Long effectiveTechnicianId = getTechnicianFilter(
+                companyId, technicianId
+        );
+
+        return installationRepository
+                .findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                        companyId, effectiveTechnicianId
+                );
+    }
+
+    // Obtener instalaciones de un técnico con paginación.
     public Page<Installation> getByTechnicianPaginated(
             Long companyId,
             Long technicianId,
@@ -223,16 +380,31 @@ public class InstallationService {
     ) {
         Pageable pageable = createPageable(page, size, sortBy, direction);
 
-        return installationRepository.findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
-                companyId, technicianId, pageable
+        Long effectiveTechnicianId = getTechnicianFilter(
+                companyId, technicianId
         );
+
+        return installationRepository
+                .findByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                        companyId, effectiveTechnicianId, pageable
+                );
     }
 
-    // Crear instalación
+    // Crear instalación.
     @Transactional
-    public Installation create(Long companyId, CreateInstallationRequest request) {
+    public Installation create(
+            Long companyId,
+            CreateInstallationRequest request
+    ) {
         validateClient(request.clientId(), companyId);
-        validateTechnician(request.technicianId(), companyId);
+
+        Long technicianId = request.technicianId();
+
+        if (isCurrentUserTechnician(companyId)) {
+            technicianId = getCurrentTechnicianId(companyId);
+        }
+
+        validateTechnician(technicianId, companyId);
 
         LocalDateTime now = LocalDateTime.now();
 
@@ -240,7 +412,7 @@ public class InstallationService {
 
         installation.setCompanyId(companyId);
         installation.setClientId(request.clientId());
-        installation.setTechnicianId(request.technicianId());
+        installation.setTechnicianId(technicianId);
         installation.setAddress(request.address());
         installation.setPlan(request.plan());
         installation.setScheduledAt(request.scheduledAt());
@@ -264,7 +436,7 @@ public class InstallationService {
         return savedInstallation;
     }
 
-    // Actualizar instalación
+    // Actualizar instalación.
     @Transactional
     public Installation update(
             Long id,
@@ -276,12 +448,19 @@ public class InstallationService {
         Map<String, Object> oldValues = getInstallationValues(installation);
 
         validateClient(request.clientId(), companyId);
-        validateTechnician(request.technicianId(), companyId);
+
+        Long technicianId = request.technicianId();
+
+        if (isCurrentUserTechnician(companyId)) {
+            technicianId = getCurrentTechnicianId(companyId);
+        }
+
+        validateTechnician(technicianId, companyId);
 
         LocalDateTime now = LocalDateTime.now();
 
         installation.setClientId(request.clientId());
-        installation.setTechnicianId(request.technicianId());
+        installation.setTechnicianId(technicianId);
         installation.setAddress(request.address());
         installation.setPlan(request.plan());
         installation.setScheduledAt(request.scheduledAt());
@@ -326,12 +505,23 @@ public class InstallationService {
         return updatedInstallation;
     }
 
-    // Obtener instalaciones eliminadas
+    // Obtener instalaciones eliminadas.
     public List<Installation> getDeletedByCompany(Long companyId) {
-        return installationRepository.findByCompanyIdAndDeletedAtIsNotNull(companyId);
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            return installationRepository
+                    .findByCompanyIdAndTechnicianIdAndDeletedAtIsNotNull(
+                            companyId, technicianId
+                    );
+        }
+
+        return installationRepository.findByCompanyIdAndDeletedAtIsNotNull(
+                companyId
+        );
     }
 
-    // Eliminar instalación (borrado lógico)
+    // Eliminar instalación (borrado lógico).
     @Transactional
     public void delete(Long id, Long companyId) {
         Installation installation = getById(id, companyId);
@@ -359,16 +549,32 @@ public class InstallationService {
         );
     }
 
-    // Restaurar instalación
+    // Restaurar instalación.
     @Transactional
     public Installation restore(Long id, Long companyId) {
-        Installation installation = installationRepository
-                .findByIdAndCompanyIdAndDeletedAtIsNotNull(id, companyId)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException(
-                                "Instalación eliminada no encontrada."
-                        )
-                );
+        Installation installation;
+
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
+
+            installation = installationRepository
+                    .findByIdAndCompanyIdAndTechnicianIdAndDeletedAtIsNotNull(
+                            id, companyId, technicianId
+                    )
+                    .orElseThrow(() ->
+                            new ResourceNotFoundException(
+                                    "Instalación eliminada no encontrada."
+                            )
+                    );
+        } else {
+            installation = installationRepository
+                    .findByIdAndCompanyIdAndDeletedAtIsNotNull(id, companyId)
+                    .orElseThrow(() ->
+                            new ResourceNotFoundException(
+                                    "Instalación eliminada no encontrada."
+                            )
+                    );
+        }
 
         Map<String, Object> oldValues = new LinkedHashMap<>();
         oldValues.put("deletedAt", installation.getDeletedAt());
@@ -394,34 +600,79 @@ public class InstallationService {
         return restoredInstallation;
     }
 
-    // Obtener estadísticas de instalaciones
+    // Obtener estadísticas de instalaciones.
     public InstallationStatisticsResource getStatistics(Long companyId) {
+        long total;
+        long scheduled;
+        long inProgress;
+        long completed;
+        long cancelled;
+        long deleted;
 
-        long total = installationRepository
-                .countByCompanyIdAndDeletedAtIsNull(companyId);
+        if (isCurrentUserTechnician(companyId)) {
+            Long technicianId = getCurrentTechnicianId(companyId);
 
-        long scheduled = installationRepository
-                .countByCompanyIdAndStatusAndDeletedAtIsNull(
-                        companyId, Installation.InstallationStatus.scheduled
-                );
+            total = installationRepository
+                    .countByCompanyIdAndTechnicianIdAndDeletedAtIsNull(
+                            companyId, technicianId
+                    );
 
-        long inProgress = installationRepository
-                .countByCompanyIdAndStatusAndDeletedAtIsNull(
-                        companyId, Installation.InstallationStatus.in_progress
-                );
+            scheduled = installationRepository
+                    .countByCompanyIdAndTechnicianIdAndStatusAndDeletedAtIsNull(
+                            companyId, technicianId,
+                            Installation.InstallationStatus.scheduled
+                    );
 
-        long completed = installationRepository
-                .countByCompanyIdAndStatusAndDeletedAtIsNull(
-                        companyId, Installation.InstallationStatus.completed
-                );
+            inProgress = installationRepository
+                    .countByCompanyIdAndTechnicianIdAndStatusAndDeletedAtIsNull(
+                            companyId, technicianId,
+                            Installation.InstallationStatus.in_progress
+                    );
 
-        long cancelled = installationRepository
-                .countByCompanyIdAndStatusAndDeletedAtIsNull(
-                        companyId, Installation.InstallationStatus.cancelled
-                );
+            completed = installationRepository
+                    .countByCompanyIdAndTechnicianIdAndStatusAndDeletedAtIsNull(
+                            companyId, technicianId,
+                            Installation.InstallationStatus.completed
+                    );
 
-        long deleted = installationRepository
-                .countByCompanyIdAndDeletedAtIsNotNull(companyId);
+            cancelled = installationRepository
+                    .countByCompanyIdAndTechnicianIdAndStatusAndDeletedAtIsNull(
+                            companyId, technicianId,
+                            Installation.InstallationStatus.cancelled
+                    );
+
+            deleted = installationRepository
+                    .countByCompanyIdAndTechnicianIdAndDeletedAtIsNotNull(
+                            companyId, technicianId
+                    );
+
+        } else {
+            total = installationRepository
+                    .countByCompanyIdAndDeletedAtIsNull(companyId);
+
+            scheduled = installationRepository
+                    .countByCompanyIdAndStatusAndDeletedAtIsNull(
+                            companyId, Installation.InstallationStatus.scheduled
+                    );
+
+            inProgress = installationRepository
+                    .countByCompanyIdAndStatusAndDeletedAtIsNull(
+                            companyId, Installation.InstallationStatus.in_progress
+                    );
+
+            completed = installationRepository
+                    .countByCompanyIdAndStatusAndDeletedAtIsNull(
+                            companyId, Installation.InstallationStatus.completed
+                    );
+
+            cancelled = installationRepository
+                    .countByCompanyIdAndStatusAndDeletedAtIsNull(
+                            companyId, Installation.InstallationStatus.cancelled
+                    );
+
+            deleted = installationRepository
+                    .countByCompanyIdAndDeletedAtIsNotNull(companyId);
+        }
 
         double completionPercentage = total > 0
                 ? Math.round((completed * 10000.0) / total) / 100.0
@@ -438,8 +689,10 @@ public class InstallationService {
         );
     }
 
-    // Obtener los datos de la instalación para la auditoría
-    private Map<String, Object> getInstallationValues(Installation installation) {
+    // Obtener los datos de la instalación para la auditoría.
+    private Map<String, Object> getInstallationValues(
+            Installation installation
+    ) {
         Map<String, Object> values = new LinkedHashMap<>();
 
         values.put("clientId", installation.getClientId());
